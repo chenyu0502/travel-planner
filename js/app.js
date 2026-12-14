@@ -273,16 +273,33 @@ $("#btnCopy").addEventListener("click", async () => {
 /* ---------- 儲存 ----------
  * 在 Claude Flow 的 /travel/ 底下執行時，登入檢查會提供 window.ClaudeFlowTravel（雲端行程，存在 Firestore），
  * 行程存到雲端，可用 #trip=<ID> 連結分享給其他登入的親友（唯讀）。
+ * 建立者也可以開啟免登入連結 #view=<ID>：另存一份副本，沒有帳號的親友也能看（唯讀），停止公開後連結失效。
  * 本機預覽（start.bat）沒有這個介面，行程存在瀏覽器 localStorage。
  */
 let cloud = null;
-/** 目前顯示中的行程來源：sample 範例、local 本機、cloud 雲端；cloud 時另有 id、isOwner、ownerName */
+/** 目前顯示中的行程來源：sample 範例、local 本機、cloud 雲端、public 免登入連結；cloud 時另有 id、isOwner、ownerName */
 let meta = { source: "sample" };
 const TRIP_ID_RE = /^[A-Za-z0-9]{10,40}$/;
 const shareUrl = id => location.origin + location.pathname + "#trip=" + id;
 function setHash(id) {
   // replaceState 不會觸發 hashchange，避免存檔後又重新讀一次
   try { history.replaceState(null, "", id ? "#trip=" + id : location.pathname + location.search); } catch {}
+}
+const viewUrl = id => location.origin + location.pathname + "#view=" + id;
+function hashViewId() {
+  const m = location.hash.match(/^#view=([A-Za-z0-9]+)$/);
+  return m && /^[A-Za-z0-9]{16,40}$/.test(m[1]) ? m[1] : null;
+}
+/** 自己的雲端行程的免登入連結狀態：{ tripId, shareId（null 表示沒開）, loading } */
+let pubLink = { tripId: "", shareId: null, loading: false };
+async function loadPubLink(tripId) {
+  if (!cloud || typeof cloud.getPublicLink !== "function") return;
+  pubLink = { tripId, shareId: null, loading: true };
+  let id = null;
+  try { id = await cloud.getPublicLink(tripId); } catch {}
+  if (pubLink.tripId !== tripId) return; // 期間換了行程
+  pubLink = { tripId, shareId: id, loading: false };
+  if (meta.source === "cloud" && meta.isOwner && meta.id === tripId) renderShareBar();
 }
 function hashTripId() {
   const m = location.hash.match(/^#trip=([A-Za-z0-9]+)$/);
@@ -294,13 +311,28 @@ function show(t, m) {
   if (!trip || t.id !== trip.id) flDraft = null; // 換了行程：清掉還沒加入比較表的去回程組合
   meta = m;
   render(t);
-  const bar = $("#shareBar"), readOnly = m.source === "cloud" && !m.isOwner;
+  const readOnly = (m.source === "cloud" && !m.isOwner) || m.source === "public";
   $("#refine").hidden = readOnly;
   const refineLink = document.querySelector('.secnav a[href="#refine"]'); if (refineLink) refineLink.hidden = readOnly;
+  if (m.source === "cloud" && m.isOwner && pubLink.tripId !== m.id) loadPubLink(m.id);
+  renderShareBar();
+}
+function renderShareBar() {
+  const bar = $("#shareBar"), m = meta;
   if (m.source === "cloud" && m.isOwner) {
-    bar.innerHTML = `<p><b>已存到雲端。</b>把連結傳給親友，他們登入 Claude Flow 後就能看（唯讀）。</p>
-      <button class="btn primary" type="button" data-act="copy-link">複製分享連結</button>`;
-  } else if (readOnly) {
+    const canPublic = cloud && typeof cloud.createPublicLink === "function";
+    const pub = !canPublic || pubLink.tripId !== m.id || pubLink.loading ? ""
+      : pubLink.shareId
+        ? `<div class="pub-row on"><p><b>免登入連結已開啟。</b>拿到連結的人不用登入就能看；之後修改行程會自動同步。</p>
+            <button class="btn primary" type="button" data-act="copy-view">複製免登入連結</button>
+            <button class="btn" type="button" data-act="unpublish">停止公開</button></div>`
+        : `<div class="pub-row"><p>親友沒有 Claude Flow 帳號？可以開啟<b>免登入連結</b>：拿到連結的人都能看這份行程（含日期、住宿與旅伴資料），訂位代號等確認碼不會分享。</p>
+            <button class="btn" type="button" data-act="publish">開啟免登入連結</button></div>`;
+    bar.innerHTML = `<div class="pub-row"><p><b>已存到雲端。</b>把連結傳給親友，他們登入 Claude Flow 後就能看（唯讀）。</p>
+      <button class="btn primary" type="button" data-act="copy-link">複製分享連結</button></div>${pub}`;
+  } else if (m.source === "public") {
+    bar.innerHTML = `<p><b>${esc(m.ownerName || "親友")} 分享的行程（唯讀）。</b>${m.updatedAt ? `最後更新：${esc(m.updatedAt.slice(0, 10))}。` : ""}可以列印或匯出；有 Claude Flow 帳號的話，登入後也能規劃自己的行程。</p>`;
+  } else if (m.source === "cloud" && !m.isOwner) {
     bar.innerHTML = `<p><b>${esc(m.ownerName || "其他使用者")} 分享的行程（唯讀）。</b>想修改的話，先存一份到你的行程。</p>
       <button class="btn primary" type="button" data-act="fork">存一份到我的行程</button>`;
   } else if (m.source === "local" && cloud) {
@@ -362,7 +394,26 @@ function openSample() { setHash(null); store.set("rb.current", ""); show(normali
 
 $("#shareBar").addEventListener("click", async e => {
   const act = e.target.closest("[data-act]")?.dataset.act; if (!act) return;
-  if (act === "copy-link") return copyText(shareUrl(meta.id), "已複製分享連結");
+  if (act === "copy-link") return copyText(shareUrl(meta.id), "已複製分享連結（需登入）");
+  if (act === "copy-view") return copyText(viewUrl(pubLink.shareId), "已複製免登入連結");
+  if (act === "publish" || act === "unpublish") {
+    const tripId = meta.id;
+    if (act === "publish" && !confirm("開啟後，任何拿到連結的人不用登入就能看這份行程，包含日期、住宿與旅伴資料。\n訂位代號等確認碼只存在你的電腦，不會分享。\n\n確定要開啟免登入連結嗎？")) return;
+    if (act === "unpublish" && !confirm("停止公開後，已傳出去的免登入連結會立刻失效。確定嗎？")) return;
+    e.target.disabled = true;
+    try {
+      if (act === "publish") {
+        const id = await cloud.createPublicLink(tripId, tripData(trip));
+        pubLink = { tripId, shareId: id, loading: false };
+        renderShareBar(); await copyText(viewUrl(id), "已開啟並複製免登入連結");
+      } else {
+        await cloud.deletePublicLink(tripId);
+        pubLink = { tripId, shareId: null, loading: false };
+        renderShareBar(); toast("已停止公開，免登入連結已失效");
+      }
+    } catch (err) { toast(cloudError(err)); e.target.disabled = false; }
+    return;
+  }
   e.target.disabled = true;
   if (act === "fork" && await saveTrip({ ...trip }, { asNew: true })) toast("已存一份到你的行程，可以開始修改");
   if (act === "upload") {
@@ -2534,6 +2585,33 @@ const underClaudeFlow = location.pathname.startsWith("/travel/") || !!document.g
 // 在 Claude Flow 的 /travel/ 底下執行時，顯示回 Claude Flow 首頁的連結；本機預覽時不顯示。
 if (underClaudeFlow) $("#cfHome").hidden = false;
 
+/** 免登入連結：等 Claude Flow 提供唯讀介面（不需登入） */
+function waitForPublic(ms) {
+  return new Promise(resolve => {
+    if (window.ClaudeFlowTravelPublic) return resolve(window.ClaudeFlowTravelPublic);
+    const timer = setTimeout(() => resolve(null), ms);
+    window.addEventListener("claudeflow:travel-public-ready", e => { clearTimeout(timer); resolve(e.detail || window.ClaudeFlowTravelPublic || null); }, { once: true });
+  });
+}
+async function openPublicView(shareId) {
+  document.body.classList.add("public-view");
+  const pub = await waitForPublic(15000);
+  let rec = null, msg = "";
+  if (!pub) msg = "無法連線到 Claude Flow，請稍後重新整理。";
+  else {
+    try { rec = await pub.getTrip(shareId); } catch (err) { msg = err && err.message ? err.message : "讀取失敗，請稍後重新整理。"; }
+    if (!rec && !msg) msg = "這個連結已失效：分享者可能已停止公開或刪除了行程。";
+  }
+  if (!rec) {
+    $("#book").innerHTML = `<section class="block"><div class="panel"><h2>無法開啟行程</h2><p>${esc(msg)}</p></div></section>`;
+    $("#sampleBanner").hidden = true; $("#refine").hidden = true; $("#shareBar").hidden = true;
+    return;
+  }
+  const t = normalize(rec.data); t.id = "view:" + shareId; t.isSample = false;
+  show(t, { source: "public", id: shareId, ownerName: rec.ownerName, updatedAt: rec.updatedAt });
+  document.title = (t.title || "行程") + "｜行程手冊";
+}
+
 /** 等 Claude Flow 的登入檢查提供雲端介面；它的程式比這裡晚執行，所以先檢查、沒有再等事件 */
 function waitForCloud(ms) {
   return new Promise(resolve => {
@@ -2552,6 +2630,8 @@ function openLastLocal() {
   // 先記下連結與上次開啟的行程：等待雲端時的暫時畫面不能改動它們
   const fromHash = hashTripId();
   const last = store.get("rb.current", "");
+  const viewId = underClaudeFlow ? hashViewId() : null;
+  if (viewId) return openPublicView(viewId); // 免登入連結：不讀本機紀錄、不改「上次開啟」
   if (!underClaudeFlow) { try { openLastLocal(); } catch { openSample(); } return; }
   // 暫時畫面（頁面在登入檢查通過前是隱藏的）：只顯示，不改網址與紀錄
   const localLast = !last.startsWith("cloud:") && store.get("rb.trips", []).find(x => x.id === last);
