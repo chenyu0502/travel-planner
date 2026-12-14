@@ -482,3 +482,12 @@ label.btn{user-select:none}
 .key-current{margin:8px 0 0;font-weight:600}
 #keyStatus.bad{color:var(--crit)}
 #styleList{display:flex;flex-direction:column;gap:2px}
+
+/* 免登入連結 */
+.sharebar .pub-row{flex:1 1 100%;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.sharebar .pub-row + .pub-row{margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+.sharebar .pub-row p{flex:1 1 320px;margin:0}
+.sharebar .pub-row.on b{color:var(--ok)}
+/* 免登入檢視：只能看，隱藏規劃、我的行程、匯入與 AI 金鑰 */
+body.public-view #btnNew,body.public-view #btnSaved,body.public-view #btnShowImport,body.public-view #cfHome,
+body.public-view #btnKey,body.public-view .menu-h-ai,body.public-view #refine,body.public-view .secnav a[href="#refine"]{display:none!important}
